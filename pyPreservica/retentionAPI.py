@@ -429,14 +429,6 @@ class LegalHoldAPI(AuthenticatedAPI):
         try:
             uuid.UUID(f'urn:uuid:{reference}')
             ref = reference
-        except ValueError:
-            holds = list(self.legal_holds(name=reference))
-            if len(holds) == 0:
-                raise RuntimeError("No legal holds found with that name")
-            if len(holds) > 1:
-                raise RuntimeError("No unique legal hold found with that name")
-            ref = holds[0].reference
-        finally:
             if ref is not None:
                 request = self.session.delete(f'{self.protocol}://{self.server}/api/entity/legal-holds/{ref}', headers=headers)
                 if request.status_code == requests.codes.no_content:
@@ -444,8 +436,13 @@ class LegalHoldAPI(AuthenticatedAPI):
                 else:
                     logger.error(f"delete_hold failed with error code {request.status_code}")
                     raise RuntimeError(request.status_code, "delete_hold failed")
-
-
+        except ValueError:
+            holds = list(self.legal_holds(name=reference))
+            if len(holds) == 0:
+                raise RuntimeError("No legal holds found with that name")
+            if len(holds) > 1:
+                raise RuntimeError("No unique legal hold found with that name")
+            ref = holds[0].reference
 
 
     def legal_holds(self, name: str|None = None) -> Generator[LegalHold, None, None]:
