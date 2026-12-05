@@ -100,7 +100,7 @@ def prettify(elem):
     return re_parsed.toprettyxml(indent="  ")
 
 
-def __create_io__(xip=None, file_name=None, parent_folder=None, **kwargs):
+def __create_io__(xip: Element|None =None, file_name: str|None = None, parent_folder: str|None = None, **kwargs):
     if xip is None:
         xip = Element('xip:XIP')
         xip.set('xmlns:xip', 'http://preservica.com/XIP/v6.0')
@@ -123,8 +123,7 @@ def __create_io__(xip=None, file_name=None, parent_folder=None, **kwargs):
     custom_type = SubElement(io, 'xip:CustomType')
     custom_type.text = kwargs.get('CustomType', "")
     parent = SubElement(io, 'xip:Parent')
-
-    if hasattr(parent_folder, "reference"):
+    if isinstance(parent_folder, Folder) and hasattr(parent_folder, "reference"):
         parent.text = parent_folder.reference
     elif isinstance(parent_folder, str):
         parent.text = parent_folder
@@ -226,7 +225,6 @@ def __make_representation_multiple_co__(xip, rep_name, rep_type, rep_files, io_r
         content_object.text = content_object_ref
         refs_dict[content_object_ref] = f
     return refs_dict
-
 
 def cvs_to_cmis_xslt(csv_file, xml_namespace, root_element, title="Metadata Title", export_folder=None,
                      additional_namespaces=None):
@@ -558,8 +556,850 @@ def csv_to_xml(csv_file, xml_namespace, root_element, file_name_column="filename
                 file.close()
                 yield name
 
+def simple_pax_package(preservation_files_list: list|None=None, access_files_list: list|None=None, export_folder:str|None=None,
+                           pax_name:str|None=None, zip_pax:bool=False, compress:bool=True,
+                          **kwargs):
+    """
 
-def generic_asset_package(preservation_files_dict: dict|None=None, access_files_dict: dict|None=None, export_folder=None, parent_folder=None,
+            Create a simple PAX  package containing a single Asset from a multiple preservation files
+            and optional access files.
+            The PAX only sorts down to representation level and into Preservation and Access representations.
+
+            If only the preservation files are provided the asset has one representation
+
+            :param list preservation_files_list: Paths to the preservation files
+            :param list access_files_list: Paths to the access files
+            :param str export_folder: The package location folder
+            :param bool zip_pax: Create a ZIP file
+            :param bool compress: Compress the ZIP file
+
+
+        optional kwargs map
+        'Preservation_Representation_Name'      Name of the Preservation Representation
+        'Access_Representation_Name'            Name of the Access Representation
+    """
+    if not compress:
+        shutil.register_archive_format("szip", _make_stored_zipfile, None, "UnCompressed ZIP file")
+
+    has_preservation_files = bool((preservation_files_list is not None) and (len(preservation_files_list) > 0))
+    has_access_files = bool((access_files_list is not None) and (len(access_files_list) > 0))
+
+    if not has_preservation_files and not has_access_files:
+        logger.error("No files provided for packaging")
+        raise RuntimeError("No files provided for packaging")
+
+    if not has_preservation_files and has_access_files:
+        logger.warning("No preservation files provided, only access files will be packaged")
+
+
+    if has_preservation_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(preservation_files_list[0]))[0]
+
+    if has_access_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(access_files_list[0]))[0]
+
+    pax_export = None
+    if pax_name is not None:
+        pax_export = os.path.abspath(os.path.dirname(pax_name))
+        pax_name = os.path.basename(pax_name)
+
+    if export_folder is None and pax_export is not None:
+        export_folder = pax_export
+    if not os.path.isdir(export_folder):
+        logger.error("Export Folder Does Not Exist")
+        raise RuntimeError(export_folder, "Export Folder Does Not Exist")
+
+
+    if has_preservation_files:
+        preservation_name = kwargs.get('Preservation_Representation_Name', "Preservation")
+
+    if has_access_files:
+        access_name = kwargs.get('Access_Representation_Name', "Access")
+
+    pax_folder = os.path.join(export_folder, pax_name + ".pax")
+    os.makedirs(pax_folder, exist_ok=False)
+    if has_preservation_files:
+        preservation_rep_folder = os.path.join(pax_folder, preservation_name)
+        os.mkdir(preservation_rep_folder)
+        for filename in preservation_files_list:
+            src_file = filename
+            dst_file = os.path.join(preservation_rep_folder, os.path.basename(filename))
+            shutil.copyfile(src_file, dst_file)        
+    if has_access_files:
+        access_rep_folder = os.path.join(pax_folder, access_name)
+        os.mkdir(access_rep_folder)
+        for filename in access_files_list:
+            src_file = filename
+            dst_file = os.path.join(access_rep_folder, os.path.basename(filename))
+            shutil.copyfile(src_file, dst_file)
+    if zip_pax:
+        if compress:
+            shutil.make_archive(pax_folder, 'zip', pax_folder)
+        else:
+            shutil.make_archive(pax_folder, 'szip', pax_folder)
+        shutil.rmtree(pax_folder)
+        return pax_folder + ".zip"
+    else:
+        return pax_folder
+
+def complex_pax_package(preservation_files_list: list|None=None, access_files_list: list|None=None, export_folder=None,
+                        pax_name:str|None=None, zip_pax:bool = False, compress:bool =True, delete_files:bool = False, 
+                        descent_level: str|None = "generation", **kwargs):
+    """
+
+            Create a complex PAX package containing a single Asset from a multiple preservation files
+            and optional access files.
+            The Asset contains multiple Content Objects within each representation.
+
+            If only the preservation files are provided the asset has one representation
+
+
+            :param list preservation_files_list: Paths to the preservation files
+            :param list access_files_list: Paths to the access files
+            :param str export_folder: The package location folder
+            :param str pax_name: Name of the PAX package
+            :param bool zip_pax: Create a ZIP package
+            :param bool compress: Compress the ZIP file
+            :param bool delete_files: Delete the original files after packaging
+            :param str descent_level: Descent level of the Content Object (representation, content, generation)
+
+
+        optional kwargs map
+        'Descent_Level'                         Descent Level of the Content Object
+        'Preservation_Content_Title'            Content Object Title of the Preservation Object
+        'Access_Content_Title'                  Content Object Title of the Access Object
+        'Preservation_Generation_Label'         Generation Label for the Preservation Object
+        'Access_Generation_Label'               Generation Label for the Access Object
+        'Preservation_Representation_Name'      Name of the Preservation Representation
+        'Access_Representation_Name'            Name of the Access Representation
+    """
+    if descent_level is None:
+        descent_level = "generation"
+    if descent_level.lower() not in ("representation","content","generation"):
+        raise ValueError("Invalid descent level specified")
+    if not compress:
+        shutil.register_archive_format("szip", _make_stored_zipfile, None, "UnCompressed ZIP file")
+
+    has_preservation_files = bool((preservation_files_list is not None) and (len(preservation_files_list) > 0))
+    has_access_files = bool((access_files_list is not None) and (len(access_files_list) > 0))
+
+    if not has_preservation_files and not has_access_files:
+        logger.error("No files provided for packaging")
+        raise RuntimeError("No files provided for packaging")
+
+    if not has_preservation_files and has_access_files:
+        logger.warning("No preservation files provided, only access files will be packaged")
+
+    if has_preservation_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(preservation_files_list[0]))[0]
+
+    if has_access_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(access_files_list[0]))[0]
+
+    pax_export = None
+    if pax_name is not None:
+        pax_export = os.path.abspath(os.path.dirname(pax_name))
+        pax_name = os.path.basename(pax_name)
+
+    if export_folder is None and pax_export is not None:
+        export_folder = pax_export
+    if not os.path.isdir(export_folder):
+        logger.error("Export Folder Does Not Exist")
+        raise RuntimeError(export_folder, "Export Folder Does Not Exist")
+
+    #Representations
+    if has_preservation_files and descent_level in ("representation", "content", "generation"):
+        preservation_name = kwargs.get('Preservation_Representation_Name', "Preservation")
+
+    if has_access_files and descent_level in ("representation", "content", "generation"):
+        access_name = kwargs.get('Access_Representation_Name', "Access")
+
+    # Content
+    preservation_content_dict: dict[str, str] = {}
+    if has_preservation_files and descent_level in ("content", "generation"):
+
+        for filename in preservation_files_list:
+
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+            preservation_content_title = kwargs.get('Preservation_Content_Title', default_content_objects_title)
+
+            if isinstance(preservation_content_title, dict):
+                preservation_content_title = preservation_content_title[filename]
+
+            preservation_content_dict[filename] = preservation_content_title
+
+    access_content_dict: dict[str, str] = {}
+    if has_access_files and descent_level in ("content", "generation"):
+
+        for filename in access_files_list:
+
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+
+            access_content_title = kwargs.get('Access_Content_Title', default_content_objects_title)
+
+            if isinstance(access_content_title, dict):
+                access_content_title = access_content_title[filename]
+
+            access_content_dict[filename] = access_content_title
+    
+    # Generations
+    preservation_generation_dict: dict[str, str] = {}
+    if has_preservation_files and descent_level == "generation":
+
+        preservation_generation_label = kwargs.get('Preservation_Generation_Label', "")
+
+        for filename in preservation_files_list:
+            if isinstance(preservation_generation_label, dict):
+                preservation_generation_dict[filename] = preservation_generation_label.get(filename, "")
+            else:
+                preservation_generation_dict[filename] = preservation_generation_label
+
+    access_generation_dict: dict[str, str] = {}
+    if has_access_files and descent_level == "generation":
+
+        access_generation_label = kwargs.get('Access_Generation_Label', "")
+
+        for filename in access_files_list:
+            if isinstance(access_generation_label, dict):
+                access_generation_dict[filename] = access_generation_label.get(filename, "")
+            else:
+                access_generation_dict[filename] = access_generation_label
+
+    pax_folder = os.path.join(export_folder, pax_name + ".pax")
+    os.makedirs(pax_folder, exist_ok=False)
+    if has_preservation_files:
+        preservation_representation_folder = os.path.join(pax_folder, preservation_name)
+        os.mkdir(preservation_representation_folder)        #
+        for filename in preservation_files_list:
+            preservation_content_folder = None
+            preservation_generation_folder = None
+            if len(preservation_content_dict) > 0:
+                preservation_content_name = preservation_content_dict.get(filename, None)
+                if preservation_content_name:
+                    preservation_content_folder = os.path.join(preservation_representation_folder, preservation_content_name)
+                    if not os.path.exists(preservation_content_folder):
+                        os.mkdir(preservation_content_folder)
+                    if len(preservation_generation_dict) > 0:
+                        preservation_generation_label = preservation_generation_dict.get(filename,None)
+                        if preservation_generation_label:
+                            preservation_generation_folder = os.path.join(preservation_content_folder, preservation_generation_label)
+                            if not os.path.exists(preservation_generation_folder):
+                                os.mkdir(preservation_generation_folder)
+            dst_fold = (preservation_generation_folder or
+                        preservation_content_folder or
+                        preservation_representation_folder)
+            src_file = filename
+            dst_file = os.path.join(dst_fold, os.path.basename(filename))
+            shutil.copyfile(src_file, dst_file)
+    if has_access_files:
+        access_representation_folder = os.path.join(pax_folder, access_name)
+        os.mkdir(access_representation_folder)
+        for filename in access_files_list:
+            access_content_folder = None
+            access_generation_folder = None
+            if access_content_dict:
+                access_content_name = access_content_dict.get(filename, None)
+                if access_content_name:
+                    access_content_folder = os.path.join(access_representation_folder, access_content_name)
+                    if not os.path.exists(access_content_folder):
+                        os.mkdir(access_content_folder)
+                    if access_generation_dict:
+                        access_generation_label = access_generation_dict.get(filename,None)
+                        if access_generation_label:
+                            access_generation_folder = os.path.join(access_content_folder, access_generation_label)
+                            if not os.path.exists(access_generation_folder):
+                                os.mkdir(access_generation_folder)
+            dst_fold = (access_generation_folder or
+                        access_content_folder or 
+                        access_representation_folder)
+            src_file = filename
+            dst_file = os.path.join(dst_fold, os.path.basename(filename))
+            shutil.copyfile(src_file, dst_file)
+    if zip_pax:
+        if compress:
+            shutil.make_archive(pax_folder, 'zip', pax_folder)
+        else:
+            shutil.make_archive(pax_folder, 'szip', pax_folder)
+        shutil.rmtree(pax_folder)
+
+    if delete_files and preservation_files_list:
+        for filename in preservation_files_list:
+            os.remove(filename)
+    if delete_files and access_files_list:
+        for filename in access_files_list:
+            os.remove(filename)
+
+    if zip_pax:    
+        return pax_folder + ".zip"
+    else:
+        return pax_folder
+
+
+def multiple_representation_pax_package(preservation_files_dict: dict[str, list[str]]|None=None, access_files_dict: dict[str, list[str]]|None=None,
+                                        export_folder=None, pax_name:str|None = None, zip_pax: bool=False, compress: bool =True, delete_files:bool = False,
+                                        descent_level: str|None = "generation", **kwargs):
+    """
+
+            Create a complex PAX package containing a single Asset from multiple preservation files
+            and optional access files.
+
+            Both ``preservation_files_dict`` and ``access_files_dict`` map representation names to
+            lists of file paths.  Each key becomes a named representation; each file path in the
+            associated list becomes a separate content object within that representation.
+
+
+            :param preservation_files_dict: Mapping of preservation representation name to a list
+                of file paths.  Pass ``None`` to omit preservation representations.
+            :type preservation_files_dict: dict[str, list[str]] or None
+            :param access_files_dict: Mapping of access representation name to a list of file
+                paths.  Pass ``None`` to omit access representations.
+            :type access_files_dict: dict[str, list[str]] or None
+            :param export_folder: Directory where the PAX is exported to.  Defaults to
+                the system temporary directory when ``None``.
+            :type export_folder: str or None
+            :param str pax_name: Name of the PAX package
+            :param bool zip_pax: Create a ZIP package
+            :param bool compress: Compress the ZIP file
+            :param bool delete_files: Delete the original files after packaging
+            :param str descent_level: Set the level of descent for the PAX (representation, content, generation)
+
+
+        optional kwargs map
+        'Descent_Level'                         Descent Level of the Content Object
+        'Preservation_Content_Title'            Content Object Title of the Preservation Object
+        'Access_Content_Title'                  Content Object Title of the Access Object
+        'Preservation_Generation_Label'         Generation Label for the Preservation Object
+        'Access_Generation_Label'               Generation Label for the Access Object
+        'Preservation_Representation_Name'      Name of the Preservation Representation
+        'Access_Representation_Name'            Name of the Access Representation
+    """
+
+    if descent_level is None:
+        descent_level = "generation"
+    descent_level = descent_level.lower()
+    if descent_level.lower() not in ("representation","content","generation"):
+        raise ValueError("Invalid descent level specified")
+    if not compress:
+        shutil.register_archive_format("szip", _make_stored_zipfile, None, "UnCompressed ZIP file")
+
+    has_preservation_files = bool((preservation_files_dict is not None) and (len(preservation_files_dict) > 0))
+    has_access_files = bool((access_files_dict is not None) and (len(access_files_dict) > 0))
+    
+    if not has_preservation_files and not has_access_files:
+        logger.error("No files provided for packaging")
+        raise RuntimeError("No files provided for packaging")
+
+    if not has_preservation_files and has_access_files:
+        logger.warning("No preservation files provided, only access files will be packaged")
+
+    if has_preservation_files and pax_name is None:
+        key = list(preservation_files_dict.keys())[0]
+        pax_name = os.path.splitext(os.path.basename(preservation_files_dict[key][0]))[0]
+    if has_access_files and pax_name is None:
+        key = list(access_files_dict.keys())[0]
+        pax_name = os.path.splitext(os.path.basename(access_files_dict[key][0]))[0]
+
+    pax_export = None
+    if pax_name is not None:
+        pax_export = os.path.abspath(os.path.dirname(pax_name))
+        pax_name = os.path.basename(pax_name)
+
+    if export_folder is None and pax_export is not None:
+        export_folder = pax_export
+    if not os.path.isdir(export_folder):
+        logger.error("Export Folder Does Not Exist")
+        raise RuntimeError(export_folder, "Export Folder Does Not Exist")
+
+    # Preservation Representation
+    all_preservation_files_list = []
+    
+    if has_preservation_files and descent_level in ("representation", "content", "generation"):
+
+        for preservation_name, preservation_files_list in preservation_files_dict.items():
+            all_preservation_files_list.extend(preservation_files_list)
+
+    # Access Representations
+    all_access_files_list = []
+    if has_access_files and descent_level in ("representation", "content", "generation"):
+        
+        for access_name, access_files_list in access_files_dict.items():
+            all_access_files_list.extend(access_files_list)
+            
+    # Preservation Content
+    preservation_content_dict: dict[str, str] = {}
+    if has_preservation_files and descent_level in ("content", "generation"):
+
+        for filename in all_preservation_files_list:
+
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+            preservation_content_title = kwargs.get('Preservation_Content_Title', default_content_objects_title)
+
+            if isinstance(preservation_content_title, dict):
+                preservation_content_title = preservation_content_title[filename]
+
+            preservation_content_dict[filename] = preservation_content_title
+    
+    # Access Content
+    access_content_dict: dict[str, str] = {}
+    if has_access_files and descent_level in ("content", "generation"):
+
+        for filename in all_access_files_list:
+
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+
+            access_content_title = kwargs.get('Access_Content_Title', default_content_objects_title)
+
+            if isinstance(access_content_title, dict):
+                access_content_title = access_content_title[filename]
+
+            access_content_dict[filename] = access_content_title
+        
+    # Preservation Generations
+    preservation_generation_dict: dict[str, str] = {}
+    if has_preservation_files and descent_level == "generation":
+
+        preservation_generation_label = kwargs.get('Preservation_Generation_Label', "")
+
+        for filename in all_preservation_files_list:
+            if isinstance(preservation_generation_label, dict):
+                preservation_generation_dict[filename] = preservation_generation_label.get(filename, "")
+            else:
+                preservation_generation_dict[filename] = preservation_generation_label
+    
+    # Access Generations
+    access_generation_dict: dict[str, str] = {}
+    if has_access_files and descent_level == "generation":
+
+        access_generation_label = kwargs.get('Access_Generation_Label', "")
+
+        for filename in all_access_files_list:
+            if isinstance(access_generation_label, dict):
+                access_generation_dict[filename] = access_generation_label.get(filename, "")
+            else:
+                access_generation_dict[filename] = access_generation_label
+
+    # PAX Generation
+    pax_folder = os.path.join(export_folder, pax_name + ".pax")
+    os.makedirs(pax_folder, exist_ok=False)
+    if has_preservation_files:       
+        for preservation_name, preservation_files_list in preservation_files_dict.items():
+            preservation_representation_folder = os.path.join(pax_folder, preservation_name)
+            if not os.path.exists(preservation_representation_folder):
+                os.mkdir(preservation_representation_folder)
+            for filename in preservation_files_list:   
+                preservation_content_folder = None
+                preservation_generation_folder = None
+                if preservation_content_dict and len(preservation_content_dict) > 0:
+                    preservation_content_name = preservation_content_dict.get(filename, None)
+                    if preservation_content_name:
+                        preservation_content_folder = os.path.join(preservation_representation_folder, preservation_content_name)
+                        if not os.path.exists(preservation_content_folder):
+                            os.mkdir(preservation_content_folder)
+                        if preservation_generation_dict and len(preservation_generation_dict) > 0:
+                            preservation_generation_label = preservation_generation_dict.get(filename,None)
+                            if preservation_generation_label:
+                                preservation_generation_folder = os.path.join(preservation_content_folder, preservation_generation_label)
+                                if not os.path.exists(preservation_generation_folder):
+                                    os.mkdir(preservation_generation_folder)
+                dest_folder = (preservation_generation_folder or
+                               preservation_content_folder or
+                               preservation_representation_folder)
+                dst_file = os.path.join(dest_folder, os.path.basename(filename))
+                shutil.copyfile(filename, dst_file)
+    
+    if has_access_files:
+        for access_name, access_files_list in access_files_dict.items():
+            access_representation_folder = os.path.join(pax_folder, access_name)
+            if not os.path.exists(access_representation_folder):
+                os.mkdir(access_representation_folder)
+            for filename in access_files_list:
+                access_content_folder = None
+                access_generation_folder = None
+                if access_content_dict and len(access_content_dict) > 0:
+                    access_content_name = access_content_dict.get(filename, None)
+                    if access_content_name:
+                        access_content_folder = os.path.join(access_representation_folder, access_content_name)
+                        if not os.path.exists(access_content_folder):
+                            os.mkdir(access_content_folder)
+                        if access_generation_dict and len(access_generation_dict) > 0:
+                            access_generation_label = access_generation_dict.get(filename,None)
+                            if access_generation_label:
+                                access_generation_folder = os.path.join(access_content_folder, access_generation_label)
+                                if not os.path.exists(access_generation_folder):
+                                    os.mkdir(access_generation_folder)
+                dest_folder = (access_generation_folder or 
+                               access_content_folder or
+                               access_representation_folder)
+                dst_file = os.path.join(dest_folder, os.path.basename(filename))
+                shutil.copyfile(filename, dst_file)
+
+    if zip_pax:
+        if compress:
+            shutil.make_archive(pax_folder, 'zip', pax_folder)
+        else:
+            shutil.make_archive(pax_folder, 'szip', pax_folder)
+        shutil.rmtree(pax_folder)
+
+    if delete_files and all_preservation_files_list:
+        for filename in all_preservation_files_list:
+            os.remove(filename)
+    if delete_files and all_access_files_list:
+        for filename in all_access_files_list:
+            os.remove(filename)
+
+    if zip_pax:    
+        return pax_folder + ".zip"
+    else:
+        return pax_folder
+
+def complex_pax_package_with_xip(preservation_files_list: list|None=None, access_files_list: list|None=None, export_folder=None, parent_folder=None,
+                                  pax_name:str|None=None, zip_pax=False, compress=True, descent_level="generation", delete_files=False,
+                                  **kwargs):
+    """
+
+            Create a Preservica package containing a single Asset from a multiple preservation files
+            and optional access files.
+            The Asset contains multiple Content Objects within each representation.
+
+            If only the preservation files are provided the asset has one representation
+
+
+            :param list preservation_files_list: Paths to the preservation files
+            :param list access_files_list: Paths to the access files
+            :param str export_folder: The package location folder
+            :param pax_name: Path/Name of the PAX package
+            :param bool zip_pax: Create a ZIP file of the PAX package
+            :param bool delete_files: Delete the original files after packaging
+            :param str descent_level: The descent level for the package ('representation', 'content', 'generation')
+            :param Folder parent_folder: The folder to ingest the asset into
+            :param bool compress: Compress the ZIP file
+            :param str Title: Asset Title
+            :param str Description: Asset Description
+            :param str SecurityTag: Asset SecurityTag
+            :param str CustomType: Asset CustomType
+            :param str Preservation_Content_Title: Title of the Preservation Representation Content Object
+            :param str Preservation_Content_Description: Description of the Preservation Representation Content Object
+            :param str Access_Content_Title: Title of the Access Representation Content Object
+            :param str Access_Content_Description: Description of the Access Representation Content Object
+            :param dict Asset_Metadata: Dictionary of Asset metadata documents
+            :param dict Identifiers: Dictionary of Asset rd party identifiers
+
+
+
+
+        optional kwargs map
+        'Title'                                 Asset Title
+        'Description'                           Asset Description
+        'SecurityTag'                           Asset Security Tag
+        'CustomType'                            Asset Type
+        'Preservation_Content_Title'            Content Object Title of the Preservation Object
+        'Preservation_Content_Description'      Content Object Description of the Preservation Object
+        'Access_Content_Title'                  Content Object Title of the Access Object
+        'Access_Content_Description'            Content Object Description of the Access Object
+        'Preservation_Generation_Label'         Generation Label for the Preservation Object
+        'Access_Generation_Label'               Generation Label for the Access Object
+        'Asset_Metadata'                        Map of metadata schema/documents to add to asset
+        'Identifiers'                           Map of asset identifiers
+        'Preservation_files_fixity_callback'    Callback to allow external generated fixity values
+        'Access_files_fixity_callback'          Callback to allow external generated fixity values
+        'IO_Identifier_callback'                Callback to allow external generated Asset identifier
+        'Preservation_Representation_Name'      Name of the Preservation Representation
+        'Access_Representation_Name'            Name of the Access Representation
+    """
+    xml.etree.ElementTree.register_namespace("xip", "http://preservica.com/XIP/v6.0")
+
+    # some basic validation
+    if parent_folder is None:
+        logger.error("You must specify a parent folder for the package asset")
+        raise RuntimeError("You must specify a parent folder for the package asset")
+
+    io_ref = None
+    xip = None
+    default_asset_title = None
+    preservation_refs_dict = {}
+    access_refs_dict = {}
+    preservation_content_titles = {}
+    access_content_titles = {}
+    preservation_generation_labels = {}
+    access_generation_labels = {}
+
+    security_tag = kwargs.get('SecurityTag', "open")
+    content_type = kwargs.get('CustomType', "")
+
+    if descent_level is None:
+        descent_level = "generation"
+    if descent_level.lower() not in ("representation","content","generation"):
+        raise ValueError("Invalid descent level specified")
+
+    if not compress:
+        shutil.register_archive_format("szip", _make_stored_zipfile, None, "UnCompressed ZIP file")
+
+    has_preservation_files = bool((preservation_files_list is not None) and (len(preservation_files_list) > 0))
+    has_access_files = bool((access_files_list is not None) and (len(access_files_list) > 0))
+
+    if not has_preservation_files and not has_access_files:
+        logger.error("No files provided for packaging")
+        raise RuntimeError("No files provided for packaging")
+
+    if not has_preservation_files and has_access_files:
+        logger.warning("No preservation files provided, only access files will be packaged")
+
+    if has_preservation_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(preservation_files_list[0]))[0]
+
+    if has_access_files and pax_name is None:
+        pax_name = os.path.splitext(os.path.basename(access_files_list[0]))[0]
+
+    pax_export = None
+    if pax_name is not None:
+        pax_export = os.path.abspath(os.path.dirname(pax_name))
+        pax_name = os.path.basename(pax_name)
+
+    if export_folder is None and pax_export is not None:
+        export_folder = pax_export
+    if not os.path.isdir(export_folder):
+        logger.error("Export Folder Does Not Exist")
+        raise RuntimeError(export_folder, "Export Folder Does Not Exist")
+
+    if has_preservation_files:
+        if default_asset_title is None:
+            default_asset_title = os.path.splitext(os.path.basename(preservation_files_list[0]))[0]
+        # create the asset
+        if io_ref is None:
+            xip, io_ref = __create_io__(file_name=default_asset_title, parent_folder=parent_folder, **kwargs)
+
+    if has_access_files:
+        if default_asset_title is None:
+            default_asset_title = os.path.splitext(os.path.basename(access_files_list[0]))[0]
+        if io_ref is None:
+            xip, io_ref = __create_io__(file_name=default_asset_title, parent_folder=parent_folder, **kwargs)
+
+    if io_ref is None:
+        default_asset_title = kwargs.get('Title', None)
+        if default_asset_title is None:
+            default_asset_title = "New Asset"
+        xip, io_ref = __create_io__(file_name=default_asset_title, parent_folder=parent_folder, **kwargs)
+
+    if has_preservation_files and descent_level.lower() in ("representation","content", "generation"):
+        # add the content objects
+        preservation_name = kwargs.get('Preservation_Representation_Name', "Preservation")
+        preservation_refs_dict = __make_representation_multiple_co__(xip, rep_name=preservation_name,
+                                                                     rep_type="Preservation",
+                                       rep_files=preservation_files_list, io_ref=io_ref)
+
+    if has_access_files and descent_level.lower() in ("representation","content", "generation"):
+        # add the content objects
+        access_name = kwargs.get('Access_Representation_Name', "Access")
+        access_refs_dict = __make_representation_multiple_co__(xip, rep_name=access_name, rep_type="Access",
+                                                               rep_files=access_files_list,
+                                                               io_ref=io_ref)
+
+    if has_preservation_files and descent_level.lower() in ("content", "generation"):
+
+        for content_ref, filename in preservation_refs_dict.items():
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+            preservation_content_title = kwargs.get('Preservation_Content_Title', default_content_objects_title)
+            preservation_content_description = kwargs.get('Preservation_Content_Description',
+                                                          default_content_objects_title)
+
+            if isinstance(preservation_content_title, dict):
+                preservation_content_title = preservation_content_title[filename]
+
+            if isinstance(preservation_content_description, dict):
+                preservation_content_description = preservation_content_description[filename]
+
+            preservation_content_titles[filename] = preservation_content_title
+            __make_content_objects__(xip, preservation_content_title, content_ref, io_ref, security_tag,
+                                     preservation_content_description,
+                                     content_type)
+
+    if has_access_files and descent_level.lower() in ("content", "generation"):
+
+        for content_ref, filename in access_refs_dict.items():
+            default_content_objects_title = os.path.splitext(os.path.basename(filename))[0]
+
+            access_content_title = kwargs.get('Access_Content_Title', default_content_objects_title)
+            access_content_description = kwargs.get('Access_Content_Description', default_content_objects_title)
+
+            if isinstance(access_content_title, dict):
+                access_content_title = access_content_title[filename]
+
+            if isinstance(access_content_description, dict):
+                access_content_description = access_content_description[filename]
+
+            access_content_titles[filename] = access_content_title
+            __make_content_objects__(xip, access_content_title, content_ref, io_ref, security_tag,
+                                     access_content_description, content_type)
+
+    if has_preservation_files and descent_level.lower() == "generation":
+
+        preservation_generation_label = kwargs.get('Preservation_Generation_Label', "")
+
+        for content_ref, filename in preservation_refs_dict.items():
+            preservation_file_name = os.path.basename(filename)
+            location = sanitize(preservation_file_name)
+            preservation_generation_labels[filename] = preservation_generation_label
+            __make_generation__(xip, preservation_file_name, content_ref, preservation_generation_label, location)
+
+    if has_access_files and descent_level.lower() == "generation":
+
+        access_generation_label = kwargs.get('Access_Generation_Label', "")
+
+        for content_ref, filename in access_refs_dict.items():
+            access_file_name = os.path.basename(filename)
+            location = sanitize(access_file_name)
+            access_generation_labels[filename] = access_generation_label
+            __make_generation__(xip, access_file_name, content_ref, access_generation_label, location)
+
+    if has_preservation_files:
+
+        if 'Preservation_files_fixity_callback' in kwargs:
+            callback = kwargs.get('Preservation_files_fixity_callback')
+        else:
+            callback = Sha1FixityCallBack()
+
+        for content_ref, filename in preservation_refs_dict.items():
+            preservation_file_name = os.path.basename(filename)            
+            location = sanitize(preservation_file_name)
+            __make_bitstream__(xip, preservation_file_name, filename, callback, location)
+
+    if has_access_files:
+
+        if 'Access_files_fixity_callback' in kwargs:
+            callback = kwargs.get('Access_files_fixity_callback')
+        else:
+            callback = Sha1FixityCallBack()
+
+        for content_ref, filename in access_refs_dict.items():
+            access_file_name = os.path.basename(filename)
+            location = sanitize(access_file_name)
+            __make_bitstream__(xip, access_file_name, filename, callback, location)
+
+    if 'Identifiers' in kwargs:
+        identifier_map = kwargs.get('Identifiers')
+        for identifier_key, identifier_value in identifier_map.items():
+            if identifier_key:
+                if identifier_value:
+                    identifier = SubElement(xip, 'xip:Identifier')
+                    id_type = SubElement(identifier, "xip:Type")
+                    id_type.text = identifier_key
+                    id_value = SubElement(identifier, "xip:Value")
+                    id_value.text = identifier_value
+                    id_io = SubElement(identifier, "xip:Entity")
+                    id_io.text = io_ref
+
+    if 'Asset_Metadata' in kwargs:
+        metadata_map = kwargs.get('Asset_Metadata')
+        for metadata_ns, metadata_path in metadata_map.items():
+            if metadata_ns:
+                if metadata_path and isinstance(metadata_path, str):
+                    if os.path.exists(metadata_path) and os.path.isfile(metadata_path):
+                        descriptive_metadata = xml.etree.ElementTree.parse(source=metadata_path)
+                        metadata = SubElement(xip, 'xip:Metadata', {'schemaUri': metadata_ns})
+                        metadata_ref = SubElement(metadata, 'xip:Ref')
+                        metadata_ref.text = str(uuid.uuid4())
+                        entity = SubElement(metadata, 'xip:Entity')
+                        entity.text = io_ref
+                        content = SubElement(metadata, 'xip:Content')
+                        content.append(descriptive_metadata.getroot())
+                    elif isinstance(metadata_path, str):
+                        try:
+                            descriptive_metadata = xml.etree.ElementTree.fromstring(metadata_path)
+                            metadata = SubElement(xip, 'xip:Metadata', {'schemaUri': metadata_ns})
+                            metadata_ref = SubElement(metadata, 'xip:Ref')
+                            metadata_ref.text = str(uuid.uuid4())
+                            entity = SubElement(metadata, 'xip:Entity')
+                            entity.text = io_ref
+                            content = SubElement(metadata, 'xip:Content')
+                            content.append(descriptive_metadata)
+                        except RuntimeError:
+                            logging.info(f"Could not parse asset metadata in namespace {metadata_ns}")
+                if metadata_path and isinstance(metadata_path, list):
+                    for path in metadata_path:
+                        if os.path.exists(path) and os.path.isfile(path):
+                            descriptive_metadata = xml.etree.ElementTree.parse(source=path)
+                            metadata = SubElement(xip, 'xip:Metadata', {'schemaUri': metadata_ns})
+                            metadata_ref = SubElement(metadata, 'xip:Ref')
+                            metadata_ref.text = str(uuid.uuid4())
+                            entity = SubElement(metadata, 'xip:Entity')
+                            entity.text = io_ref
+                            content = SubElement(metadata, 'xip:Content')
+                            content.append(descriptive_metadata.getroot())
+
+    if xip is not None:
+        pax_folder = os.path.join(export_folder, pax_name + ".pax")
+        os.makedirs(pax_folder, exist_ok=False)
+        preservation_folder = None
+        access_folder = None
+        if has_preservation_files:
+            preservation_folder = os.path.join(pax_folder, preservation_name)
+            if not os.path.exists(preservation_folder):
+                os.mkdir(preservation_folder)
+        if has_access_files:
+            access_folder = os.path.join(pax_folder, access_name)
+            if not os.path.exists(access_folder):
+                os.mkdir(access_folder)
+
+        metadata_path = os.path.join(pax_folder, "metadata.xml")
+        metadata = open(metadata_path, "wt", encoding='utf-8')
+        metadata.write(prettify(xip))
+        metadata.close()
+
+        if has_preservation_files:
+            for content_ref, filename in preservation_refs_dict.items():
+                dst_fold = preservation_folder
+                if preservation_content_titles:
+                    preservation_content_title = preservation_content_titles[filename]
+                    preservation_content_folder = os.path.join(preservation_folder, preservation_content_title)
+                    if not os.path.exists(preservation_content_folder):
+                        os.mkdir(preservation_content_folder)
+                    dst_fold = preservation_content_folder
+                    
+                if preservation_generation_labels:
+                    preservation_generation_label = preservation_generation_labels[filename]
+                    preservation_generation_folder = os.path.join(preservation_content_folder, preservation_generation_label)
+                    if not os.path.exists(preservation_generation_folder):
+                        os.mkdir(preservation_generation_folder)
+                    dst_fold = preservation_generation_folder
+
+                dst_file = os.path.join(dst_fold, os.path.basename(filename))
+                shutil.copyfile(filename, dst_file)
+        for content_ref, filename in access_refs_dict.items():
+            dst_fold = access_folder
+            if access_content_titles:
+                content_title = access_content_titles[filename]
+                access_content_folder = os.path.join(access_folder, content_title)
+                if not os.path.exists(access_content_folder):
+                    os.mkdir(access_content_folder)
+                dst_fold = access_content_folder
+            if access_generation_labels:
+                access_generation_label = access_generation_labels[filename]
+                access_generation_folder = os.path.join(access_content_folder, access_generation_label)
+                if not os.path.exists(access_generation_folder):
+                    os.mkdir(access_generation_folder)
+                dst_fold = access_generation_folder
+
+            dst_file = os.path.join(dst_fold, os.path.basename(filename))
+            shutil.copyfile(filename, dst_file)
+        if zip_pax:
+            if compress:
+                shutil.make_archive(pax_folder, 'zip', pax_folder)
+            else:
+                shutil.make_archive(pax_folder, 'szip', pax_folder)
+            shutil.rmtree(pax_folder)
+
+        if delete_files:
+            for content_ref, filename in preservation_files_dict.items():
+                os.remove(filename)
+            for content_ref, filename in access_files_dict.items():
+                os.remove(filename)
+        if zip_pax:
+            return pax_folder + ".zip"
+        else:
+            return pax_folder
+
+
+def generic_asset_package(preservation_files_dict: dict|None=None, access_files_dict: dict|None=None, export_folder: str|None = None, parent_folder: Folder|str|None = None,
                           compress=True,
                           **kwargs):
     """
@@ -1141,7 +1981,7 @@ def complex_asset_package(preservation_files_list: list|None=None, access_files_
                 access_content_title = access_content_title[filename]
 
             if isinstance(access_content_description, dict):
-                access_content_title = access_content_title[filename]
+                access_content_description = access_content_description[filename]
 
             __make_content_objects__(xip, access_content_title, content_ref, io_ref, security_tag,
                                      access_content_description, content_type)
