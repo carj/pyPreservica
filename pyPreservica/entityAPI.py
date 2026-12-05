@@ -2825,7 +2825,7 @@ class EntityAPI(AuthenticatedAPI):
             logger.error(exception)
             raise exception
 
-    def delete_asset(self, asset: Asset, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties"):
+    def delete_asset(self, asset: Asset, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties", manager_username: str|None = None, manager_password: str|None = None):
         """
         Initiate and approve the deletion of an asset.
 
@@ -2838,7 +2838,7 @@ class EntityAPI(AuthenticatedAPI):
         :rtype: str
         """
         if isinstance(asset, Asset):
-            return self._delete_entity(asset, operator_comment, supervisor_comment, credentials_path)
+            return self._delete_entity(asset, operator_comment, supervisor_comment, credentials_path, manager_username, manager_password)
         else:
             raise RuntimeError("delete_asset only deletes assets")
 
@@ -2874,7 +2874,7 @@ class EntityAPI(AuthenticatedAPI):
 
 
 
-    def delete_folder(self, folder: Folder, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties"):
+    def delete_folder(self, folder: Folder, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties", manager_username: str|None = None, manager_password: str|None = None):
         """
          Initiate and approve the deletion of a folder.
 
@@ -2885,11 +2885,11 @@ class EntityAPI(AuthenticatedAPI):
         :rtype: str
          """
         if isinstance(folder, Folder):
-            return self._delete_entity(folder, operator_comment, supervisor_comment, credentials_path)
+            return self._delete_entity(folder, operator_comment, supervisor_comment, credentials_path, manager_username, manager_password)
         else:
             raise RuntimeError("delete_folder only deletes folders")
 
-    def _delete_entity(self, entity: Entity, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties"):
+    def _delete_entity(self, entity: Entity, operator_comment: str, supervisor_comment: str, credentials_path: str = "credentials.properties", manager_username: str|None = None, manager_password: str|None = None):
         """
         Delete an asset from the repository
 
@@ -2899,14 +2899,21 @@ class EntityAPI(AuthenticatedAPI):
         """
 
         # check manager password is available:
-        config = configparser.ConfigParser()
-        config.read(credentials_path, encoding='utf-8')
-        try:
-            manager_username = config['credentials']['manager.username']
-            manager_password = config['credentials']['manager.password']
-            self.manager_token(manager_username, manager_password)
-        except KeyError:
-            raise RuntimeError("No manager password set in credentials.properties")
+        # if manager username or password not provided as parameters, fallback on credentials.properties
+        if not manager_username and not manager_password:
+            config = configparser.ConfigParser()
+            config.read(credentials_path, encoding='utf-8')
+            try:
+                manager_username = config['credentials']['manager.username']
+                manager_password = config['credentials']['manager.password']
+            except KeyError:
+                raise RuntimeError("No manager password set in credentials.properties")
+        elif not manager_username:
+            raise RuntimeError("No manager username provided")
+        elif not manager_password:
+            raise RuntimeError("No manager password provided")
+        
+        self.manager_token(manager_username, manager_password)
 
         self.token = self.__token__()
 
